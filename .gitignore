@@ -1,0 +1,26 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# C++ build products
+*.o
+*.a
+code/sandbox/kumo/build/
+
+# TeX intermediates (the compiled PDF is intentionally kept)
+*.aux
+*.bbl
+*.blg
+*.synctex.gz
+*.toc
+*.lof
+*.lot
+
+# Local configuration / secrets
+.env

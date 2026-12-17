@@ -1,0 +1,58 @@
+\begin{tikzpicture}[font=\scriptsize,>=Latex]
+  \tikzset{
+    panel/.style={draw,rounded corners=3pt,fill=gray!10},
+    row/.style={draw,rounded corners=2pt,minimum height=0.55cm,align=left},
+    badge/.style={circle,fill=blue!70,text=white,font=\bfseries\scriptsize,
+                  minimum size=0.38cm,inner sep=0pt}
+  }
+
+  % tenants
+  \node[panel,minimum width=4.2cm,minimum height=5.1cm] (tenants) at (2.1,2.5) {};
+  \node[font=\bfseries] at (2.1,5.05) {Tenants};
+  \node[row,fill=red!15,minimum width=3.6cm] at (2.1,3.45) {high-risk functions};
+  \node[row,fill=yellow!20,minimum width=3.6cm] at (2.1,2.75) {mid-risk functions};
+  \node[row,fill=blue!12,minimum width=3.6cm] at (2.1,2.05) {low-risk functions};
+
+  % scheduler
+  \node[draw,rounded corners=3pt,minimum width=6.6cm,minimum height=5.1cm]
+       (sched) at (8.2,2.5) {};
+  \node[font=\bfseries,blue!70!black] at (8.2,5.05)
+       {Risk-aware scheduler};
+  \node[row,fill=blue!12,minimum width=6.0cm] (step1) at (8.2,3.55)
+       {\hspace{0.55cm}map risk score $r_i$ to tier $\mathrm{req}(r_i)$};
+  \node[row,fill=yellow!20,minimum width=6.0cm] (step2) at (8.2,2.8)
+       {\hspace{0.55cm}score $(j,k)=w_RV+w_LL+w_CC+w_SO$};
+  \node[row,fill=green!12,minimum width=6.0cm] (step3) at (8.2,2.05)
+       {\hspace{0.55cm}place on $(j,k)$; choose warm or cold};
+  \node[badge] at (5.55,3.55) {1};
+  \node[badge] at (5.55,2.8) {2};
+  \node[badge] at (5.55,2.05) {3};
+
+  % workers
+  \node[panel,minimum width=4.5cm,minimum height=5.1cm] (workers) at (14.8,2.5) {};
+  \node[font=\bfseries] at (14.8,5.05) {Workers};
+  \foreach \y/\lab in {3.65/host,2.95/host,2.25/host} {
+    \node[draw,rounded corners=2pt,minimum width=3.8cm,minimum height=0.5cm,
+          fill=white] at (14.8,\y) {};
+    \draw[blue!70,thick] (13.55,\y) circle (0.10);
+    \draw[green!55!black,thick] (14.25,\y) circle (0.10);
+    \draw[orange!80,thick] (14.95,\y) circle (0.10);
+    \node[anchor=east] at (16.55,\y) {\lab};
+  }
+  \draw[blue!70,thick] (13.55,1.55) circle (0.08);
+  \node[anchor=west] at (13.7,1.55) {container};
+  \draw[green!55!black,thick] (14.95,1.55) circle (0.08);
+  \node[anchor=west] at (15.1,1.55) {gVisor};
+  \draw[orange!80,thick] (16.15,1.55) circle (0.08);
+  \node[anchor=west] at (16.3,1.55) {Kata};
+
+  % arrows
+  \draw[->,thick] (4.2,3.1) -- node[above]{invocations} (4.9,3.1);
+  \draw[->,thick] (11.5,3.1) -- node[above]{placement} (12.4,3.1);
+
+  % feedback
+  \draw[->,dashed,red!70,thick] (14.8,0.45) -- (14.8,0.2)
+        -- (8.2,0.2) -- (8.2,0.65);
+  \node[red!70,anchor=south] at (11.5,0.22)
+        {observed violations, latency, cost; update $w_R$};
+\end{tikzpicture}

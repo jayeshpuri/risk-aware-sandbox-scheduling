@@ -1,0 +1,90 @@
+name: kumo-sandbox
+
+services:
+  preflight:
+    build:
+      context: ./spawner
+    image: kumo-spawner:latest
+    command: ["python", "preflight.py"]
+    environment:
+      KUMO_RUNTIME_BACKEND: docker
+      KUMO_REQUIRE_RUNTIMES: "1"
+      KUMO_FUNCTION_IMAGE: kumo-fn:latest
+      KUMO_RESULTS_DIR: /results
+      KUMO_LOGS_DIR: /logs
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./results:/results
+      - ./logs:/logs
+
+  kumo:
+    build:
+      context: ./kumo
+    image: kumo-sim:latest
+    volumes:
+      - ./results:/app/results
+      - ./kumo/configs:/app/configs:ro
+      - ./logs:/logs
+    # Keep the simulator container alive; `make smoke` and `make sim` run
+    # individual experiments through `docker compose run`.
+    command: ["sleep", "infinity"]
+
+  spawner:
+    build:
+      context: ./spawner
+    image: kumo-spawner:latest
+    ports:
+      - "8080:8080"
+    environment:
+      KUMO_RUNTIME_BACKEND: docker
+      KUMO_REQUIRE_RUNTIMES: "1"
+      KUMO_FUNCTION_IMAGE: kumo-fn:latest
+      KUMO_RESULTS_DIR: /results
+      KUMO_NUM_WORKERS: "4"
+      KUMO_MAX_CONCURRENCY: "4"
+      KUMO_IDLE_MS: "15000"
+      KUMO_SLO_MS: "300"
+      KUMO_WR: "1000"
+      KUMO_ADAPTIVE: "1"
+      KUMO_TARGET_VIOL_RATE: "0.001"
+      KUMO_LOGS_DIR: /logs
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./results:/results
+      - ./logs:/logs
+    depends_on:
+      preflight:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8080/readyz')"
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  bench:
+    build:
+      context: ./bench
+    image: kumo-bench:latest
+    profiles: ["bench"]
+    environment:
+      KUMO_SPAWNER_URL: http://spawner:8080
+      KUMO_RESULTS_DIR: /results
+      KUMO_CONFIGS_DIR: /configs
+      KUMO_SCENARIOS_DIR: /scenarios
+      KUMO_IMAGE: kumo-sim:latest
+      KUMO_LOGS_DIR: /logs
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./results:/results
+      - ./logs:/logs
+      - ./kumo/configs:/configs:ro
+      - ./bench/scenarios:/scenarios:ro
+    depends_on:
+      spawner:
+        condition: service_healthy
+    command: ["python", "run_bench.py", "--mode", "both", "--configs", "e1,e2,e3,e4,e5", "--scenarios", "e1,e2"]

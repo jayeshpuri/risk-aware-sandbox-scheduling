@@ -1,0 +1,35 @@
+[
+  {
+    "level": 0,
+    "level_name": "container",
+    "runtime": "runc",
+    "cold_ms_median": 510.8465549997163,
+    "cold_ms_p95": 549.5192990001669,
+    "warm_ms_median": 120.41791999990892,
+    "warm_ms_p95": 190.7282270003634,
+    "exec_ms_median": 120.41791999990892,
+    "repeats": 10
+  },
+  {
+    "level": 1,
+    "level_name": "gvisor",
+    "runtime": "runsc",
+    "cold_ms_median": 786.4475724995827,
+    "cold_ms_p95": 824.6051690002787,
+    "warm_ms_median": 196.64655649967244,
+    "warm_ms_p95": 213.7762449992806,
+    "exec_ms_median": 196.64655649967244,
+    "repeats": 10
+  },
+  {
+    "level": 2,
+    "level_name": "kata",
+    "runtime": "kata-runtime",
+    "cold_ms_median": 6678.524551999999,
+    "cold_ms_p95": 6711.152175999814,
+    "warm_ms_median": 103.94927749985072,
+    "warm_ms_p95": 110.3357860001779,
+    "exec_ms_median": 103.94927749985072,
+    "repeats": 10
+  }
+]
