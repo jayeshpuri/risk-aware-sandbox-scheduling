@@ -1,6 +1,6 @@
 # Editable Figures
 
-All figures are TikZ source, included directly by `CC_2026_PG_28.tex`.
+All figures are TikZ source, included directly by `main.tex`.
 
 | File | Figure |
 |---|---|

@@ -29,10 +29,18 @@ is the main open problem.
 
 ```
 manuscript/     LaTeX source, compiled PDF, bibliography, TikZ figures
-results/        calibration, E1–E5 summary tables, plots, raw sim/real runs
+results/        calibration, E1–E5 summary tables, plots, raw sim/real runs,
+                E6 pair diagnostic, risk-weight trajectories, bootstrap CIs
 code/sandbox/   Kumo simulator extension, FastAPI spawner, benchmark harness,
                 Docker Compose stack, VM setup script
 ```
+
+The simulator accepts two diagnostic hooks: `KUMO_PAIR_LOG=<path>` dumps
+per-tenant-pair violation counts after each run, and `KUMO_WR_LOG=<path>`
+records the adaptive risk weight after every scheduling decision.
+`results/configs/e6_tier_diagnostic.cfg` and the two `*_wr_trajectory.cfg`
+files use them and reproduce the mechanism and weight-dynamics figures in the
+paper.
 
 ## Reproducing
 

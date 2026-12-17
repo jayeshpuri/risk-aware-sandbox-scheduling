@@ -9,8 +9,12 @@
 \usepackage[hidelinks]{hyperref}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,shapes.geometric}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
 \usepackage{algorithm}
 \usepackage{algpseudocode}
+
+\newtheorem{proposition}{Proposition}
 
 \title{Risk-Aware Sandbox Scheduling}
 
@@ -105,20 +109,27 @@ isolated tenants, or by both, depending on what capacity allows.
 This paper presents the model, the design, a runnable implementation, and
 calibrated simulator and real-container results. The implementation extends
 Kumo with the risk-aware scheduler and baselines, and provides a
-Docker/gVisor/Kata testbed for calibrated measurements. The contributions are:
+Docker/gVisor/Kata testbed for calibrated measurements. To our knowledge this
+is the first scheduling study that treats the sandbox isolation level as a
+per-invocation decision variable alongside host choice and warm reuse. The
+contributions are:
 \begin{itemize}
   \item A joint formulation of host choice, sandbox level and warm reuse with
         per-function risk tiers and a weakest-link co-location violation
-        metric (Section~\ref{sec:model}).
+        metric, including a structural property of tier-floored placement
+        (Section~\ref{sec:model}).
   \item A scoring scheduler with an adaptive risk weight and two protection
         paths, isolation and segregation (Section~\ref{sec:scheduler}).
-  \item An evaluation with baselines ported from the reference papers and
-        falsifiable hypotheses (Section~\ref{sec:eval}).
+  \item An evaluation against container-only, Double-Dip-style, static-tier,
+        always-isolate and segregation baselines with falsifiable hypotheses;
+        MPC-style prewarming is not ported and is left as future work
+        (Section~\ref{sec:eval}).
   \item A runnable Kumo extension and a Docker testbed with E1/E2 harnesses and
         a minimal simulator-versus-real comparison
         (Section~\ref{sec:results}).
-  \item Calibrated simulator results for E1--E5 and real-container E1/E2
-        measurements showing the violation, latency and cost trade-off
+  \item Calibrated simulator results for E1--E5, a diagnostic that isolates
+        why tiering alone increases counted violations, and real-container
+        E1/E2 measurements with bootstrap uncertainty
         (Section~\ref{sec:results}).
 \end{itemize}
 
@@ -209,15 +220,18 @@ We consider three levels, $K=\{\text{shared},\text{isolated},\text{dedicated}\}$
 shared-kernel containers, gVisor and Kata/microVM. Level $k$ has isolation
 strength $s_k$, cold-start latency $c_k$, warm-start latency $h_k$,
 per-invocation overhead $o_k$ and cost per unit time $\gamma_k$
-(Fig.~\ref{fig:timeline} shows the cold-start gap between the levels under the
-initial settings). Each function carries a risk score $r_i\in[0,1]$ that
-aggregates tenant distrust, data sensitivity and co-location history:
+(Fig.~\ref{fig:timeline} shows the calibrated cold-start gap between the
+levels). Each function carries a risk score $r_i\in[0,1]$ that aggregates
+tenant distrust, data sensitivity and co-location history:
 \begin{equation}
 r_i = w_1\,\mathrm{distrust}_i + w_2\,\mathrm{sensitivity}_i
     + w_3\,\mathrm{history}_i.
 \label{eq:risk}
 \end{equation}
-The score maps to a required tier:
+In the evaluation the scores are exogenous per-tenant inputs (declared risk,
+listed in the appendix); Eq.~\eqref{eq:risk} is the general aggregation when
+scores must instead be derived from platform telemetry, and how to weight its
+terms is outside our scope. The score maps to a required tier:
 \begin{equation}
 \mathrm{req}(r)=
 \begin{cases}
@@ -227,15 +241,16 @@ The score maps to a required tier:
 \end{cases}
 \label{eq:tier}
 \end{equation}
-with initial thresholds $\theta_1=0.3$ and $\theta_2=0.7$ to be calibrated in
-the evaluation.
+with thresholds $\theta_1=0.3$ and $\theta_2=0.7$, fixed throughout the
+evaluation; calibrating them from platform telemetry is future work.
 
 \begin{figure}[t]
 \centering
 \input{figures/timeline}
-\caption{Cold starts under the initial simulator settings (100, 250 and 400 ms
-for shared, isolated and dedicated levels) against a 300 ms SLO. The Kata cold
-start alone exceeds the SLO, while warm reuse stays far below it.}
+\caption{Cold and warm starts under the calibrated testbed medians (cold:
+510.8, 786.4 and 6678.5 ms for container, gVisor and Kata; warm: 120.4, 196.6
+and 104.0 ms; plus the 20 ms service time) against the 300 ms SLO. Every cold
+start misses the SLO at every level; only warm reuse meets it.}
 \label{fig:timeline}
 \end{figure}
 
@@ -255,6 +270,31 @@ or above, or when it runs alone (Fig.~\ref{fig:violation}). We count each
 overlapping pair once, when the second invocation starts. This extends Kumo's
 co-location counts with sandbox levels and risk tiers.
 
+The rule has a structural consequence that shapes the whole design.
+\begin{proposition}
+\label{prop:floor}
+If every invocation is placed at or above its required tier
+($k_i \ge \mathrm{req}(r_i)$ for all $i$), then a violating pair requires
+$\mathrm{req}(r_i) \neq \mathrm{req}(r_i')$. Same-tier co-location never
+violates, and no placement policy can make cross-tier co-location safe without
+upgrading the weaker tenant or segregating the pair.
+\end{proposition}
+\begin{IEEEproof}
+$k_i \ge \mathrm{req}(r_i)$ and $k_{i'} \ge \mathrm{req}(r_{i'})$ give
+$\min(k_i,k_{i'}) \ge \min(\mathrm{req}(r_i),\mathrm{req}(r_{i'}))$. By
+Eq.~\eqref{eq:viol} a violation needs
+$\min(k_i,k_{i'}) < \max(\mathrm{req}(r_i),\mathrm{req}(r_{i'}))$, which
+implies $\min(\mathrm{req}(r_i),\mathrm{req}(r_{i'})) <
+\max(\mathrm{req}(r_i),\mathrm{req}(r_{i'}))$, i.e.\ the two requirements
+differ.
+\end{IEEEproof}
+
+Proposition~\ref{prop:floor} says that a tier floor alone removes same-tier
+exposure but leaves all cross-tier pairs to the placement rule; it explains
+both why our scheduler must combine the floor with segregation or
+neighbourhood upgrades, and the static-tier result in
+Section~\ref{sec:results}.
+
 \begin{figure*}[t]
 \centering
 \input{figures/violation}
@@ -267,12 +307,15 @@ co-tenant (b) or running it alone (c).}
 \subsection{Objective}
 For each invocation, choose $(j,k)$ to minimize the expected cost
 \begin{equation}
-\min\;\alpha\cdot\mathrm{Risk}+\beta\cdot\mathrm{Latency}
-+\gamma\cdot\mathrm{Overhead}+\delta\cdot\mathrm{Cost}
+\min\;w_R\cdot\mathrm{Risk}+w_L\cdot\mathrm{Latency}
+ +w_C\cdot\mathrm{Cost}+w_S\cdot\mathrm{Overhead}
 \label{eq:obj}
 \end{equation}
-subject to host capacity. Risky functions must reach their required tier or run
-without weak co-tenants. The problem is online: future arrivals, loads and
+subject to host capacity, with $k \ge \mathrm{req}(r_i)$: risky functions must
+reach their required tier or run without weak co-tenants. The one-step scorer
+in Section~\ref{sec:scheduler} instantiates Eq.~\eqref{eq:obj} with the same
+weight symbols, so a single alphabet is used throughout. The problem is
+online: future arrivals, loads and
 reuse states are unknown, so we use one-step scoring with online weight
 adaptation rather than a horizon optimizer.
 
@@ -293,6 +336,7 @@ $\mathrm{req}(r)$ & minimum isolation tier for risk $r$\\
 $c_k,h_k$ & cold- and warm-start latency of level $k$\\
 $o_k,\gamma_k$ & per-invocation overhead and cost of level $k$\\
 $d_i$ & deadline (SLO) of function $i$\\
+$w_R,w_L,w_C,w_S$ & objective weights of Eq.~\eqref{eq:obj}\\
 $x_{i,j,k}$ & placement decision\\
 \bottomrule
 \end{tabular}
@@ -303,7 +347,8 @@ $x_{i,j,k}$ & placement decision\\
 
 \subsection{Decision Procedure}
 For an invocation $i$, the scheduler computes $r_i$ and $\mathrm{req}(r_i)$,
-enumerates feasible $(j,k)$ pairs that pass the capacity check, scores each
+enumerates feasible $(j,k)$ pairs with $k \ge \mathrm{req}(r_i)$ that pass the
+capacity check, scores each
 with Eq.~\eqref{eq:score}, and places the invocation on the argmin. If no
 candidate exists, the invocation is queued or falls back to the least-loaded
 host. Scoring costs $O(|J|\cdot|K|)$ per invocation with $|K|=3$.
@@ -323,7 +368,7 @@ Algorithm~\ref{alg:schedule} states it.
 \State $\mathit{best}\gets(\text{None},\text{None},\infty)$
 \For{$j\in J$}
   \If{$\mathrm{capacity}(j)<\mathrm{demand}(i)$} \textbf{continue} \EndIf
-  \For{$k\in K$}
+  \For{$k\in\{\mathit{req},\dots,2\}$} \Comment{tier floor: $k\ge req$}
     \State $v\gets \mathrm{expected\_violation}(j,k,\mathit{req})$
     \State $\ell\gets \mathrm{start\_latency}(k,j)+\mathrm{service}(i)
                   +\mathrm{overhead}(k)+\mathrm{congestion}(j)$
@@ -353,12 +398,18 @@ violations, latency and cost feed back into the risk weight.}
 $V(j,k)$ is the expected-violation indicator: 1 when the placement violates
 Eq.~\eqref{eq:viol} with an active co-tenant, plus a small sticky term (we use
 0.05) when the host holds idle containers of other tenants that could be
-reactivated. $L(j,k)$ estimates end-to-end latency: the warm- or cold-start
+reactivated. $L(j,k)$ estimates end-to-end latency as the warm- or cold-start
 latency of level $k$, the service time, the sandbox overhead and a congestion
-term from current utilization. $C(k)$ is the sandbox cost over the invocation
-lifetime, and $O(k)$ is the per-invocation overhead. The weights start from
-configured values ($w_L=1$, $w_C=50$, $w_S=1$ and $w_R=1000$ in our initial
-setup, all relative) and the risk weight adapts.
+term $2\,\cdot\#\text{active}+40\,\cdot\text{cpu\_ratio}$ from current
+utilization. $C(k)$ charges the level cost rate $\gamma_k$ per millisecond of
+the start delay, service time and overhead
+($\gamma_k = 0.001, 0.0014, 0.0022$ cost-units/ms for the shared, isolated and
+dedicated levels; all cost figures in this paper are in these units), and
+$O(k)$ is the per-invocation overhead. The weights are $w_L=1$ (ms),
+$w_C=50$ (cost units), $w_S=1$ (ms) and $w_R=1000$ initially, all relative. A
+uniform jitter $U(0,0.05)$ breaks score ties and a $-0.01$ bonus favours warm
+reuse. The full parameter set, including the exact scorer as implemented, is
+tabulated in the appendix.
 
 \subsection{Protection Paths}
 Under the weakest-link rule, matching a function's own tier is not enough on a
@@ -372,14 +423,16 @@ $V$ term. Low-risk functions pack freely.
 
 \subsection{Adaptive Risk Weight}
 \label{sec:adaptive}
-The risk weight $w_R$ starts at a configured value and tracks an exponentially
-weighted moving average of accepted risky placements. When the observed rate
-exceeds a target (0.001 in our initial setup), the weight grows by 5\% per
-decision; otherwise it decays by 0.5\% per decision, within bounds. The intent
+After each decision the controller updates an exponential moving average of the
+indicator that the accepted placement was unsafe ($V \ge 0.5$ at the chosen
+$(j,k)$), with $\alpha = 0.02$. When the EWMA exceeds a target rate of 0.001,
+the weight is multiplied by 1.05, capped at 10{,}000; otherwise it decays by
+0.5\% per decision, floored at 50. The intent
 is to keep cheap placements available in steady state and to let the weight
 rise when the scheduler is pushed to accept risk, for example during bursts. A
 large $w_R$ reproduces a strict tier filter, so the scoring form is a superset
-of the filter used in our initial formulation.
+of the filter used in our initial formulation. Section~\ref{sec:results} shows
+when this adaptation actually engages.
 
 \subsection{Baselines}
 \begin{table}[t]
@@ -415,20 +468,26 @@ latency-optimal, risk-blind\\
 \subsection{Setup}
 We extend Kumo with a sandbox field on containers and scheduling decisions,
 per-function risk tags, violation, cost, overhead and SLO accounting, and the
-scheduler described above. All reported runs use a 300 ms latency SLO and
+scheduler described above. All reported runs use a 300 ms latency SLO, a
+deliberately tight interactive-workload target chosen to make the cold-start
+penalty visible; E5 shows the policy ranking is insensitive to the sandbox
+parameters. Runs use
 sandbox timings calibrated on the VM (Section~\ref{sec:results}): cold/warm
 medians of 510.8/120.4 ms for containers, 786.4/196.6 ms for gVisor and
-6678.5/104.0 ms for Kata. The uncalibrated defaults of 100, 250 and 400 ms are
-used only to illustrate the cold-start gap in Fig.~\ref{fig:timeline}. Per-invocation
+6678.5/104.0 ms for Kata. Per-invocation
 overheads are 0, 3 and 1 ms for the shared, isolated and dedicated levels.
-Cost rates are set per level, and E5 sweeps all of these parameters. Workloads come
-from Kumo's generators: uniform, Poisson and burst. Tenants carry a mix of risk
+Cost is charged at 0.001, 0.0014 and 0.0022 cost-units per millisecond of
+sandbox lifetime for the three levels, and every cost figure in this paper is
+in those units; E5 sweeps all of these parameters. Workloads come from
+Kumo's generators: uniform, Poisson and burst. Tenants carry a mix of risk
 scores (low, mid, high). An optional attacker workload follows victim
 invocations at intensities from 0 to 10 attacks per benign invocation, as in
 Kumo's attack studies \cite{kumo}. We sweep cluster size and random seeds, and
 report means with dispersion. The implementation, experiment configs and
-Docker stack are in \texttt{sandbox/}; the generated \texttt{Benchmarks} file
-records the minimal simulator-versus-real comparison, and \texttt{summary.md}
+Docker stack are in \texttt{code/sandbox/}; the generated
+\texttt{results/Benchmarks} file
+records the minimal simulator-versus-real comparison, and
+\texttt{results/summary.md}
 records the full run.
 
 \paragraph{Artifact availability.}
@@ -436,9 +495,11 @@ The simulator extension, scheduling policies, experiment configurations,
 measurement harness and all summarised results are publicly available at
 \url{https://github.com/jayeshpuri/risk-aware-sandbox-scheduling}. Calibrated
 timings are in \texttt{results/calibration.json}, the summarised
-simulator-versus-real comparison in \texttt{results/Benchmarks}, and the
-per-experiment tables in \texttt{results/summary\_e*.csv}. An archived snapshot
-accompanies this preprint.
+simulator-versus-real comparison in \texttt{results/Benchmarks}, the
+per-experiment tables in \texttt{results/summary\_e*.csv}, and the
+per-tenant-pair violation accounting, risk-weight trajectories and bootstrap
+uncertainty script for the real runs are in \texttt{results/sim/} and
+\texttt{code/sandbox/bench/}.
 
 \subsection{Testbed and Reproducibility}
 \label{sec:testbed}
@@ -447,7 +508,7 @@ accompanies this preprint.
 \caption{Testbed requirements.}
 \label{tab:testbed}
 \small
-\begin{tabular}{@{}p{0.18\columnwidth}p{0.32\columnwidth}p{0.40\columnwidth}@{}}
+\begin{tabular}{@{}p{0.17\columnwidth}p{0.29\columnwidth}p{0.37\columnwidth}@{}}
 \toprule
 Resource & Simulator only & Real-container testbed\\
 \midrule
@@ -487,17 +548,19 @@ per invocation.
         grows with attacker intensity.
   \item H2: Always-isolate eliminates violations but has the worst latency and
         cost; the gap widens as the microVM cold-start cost grows.
-  \item H3: Static risk tiers reduce violations relative to container-only
-        policies but do not eliminate them, because mixed hosts still violate
-        under the weakest-link rule.
+  \item H3: Static risk tiers alone do not reduce violations under the
+        weakest-link rule. By Proposition~\ref{prop:floor}, tier matching
+        removes same-tier pairs but leaves every cross-tier pair exposed, so
+        the net effect can be an increase; we test which effect dominates.
   \item H4: Ours approaches zero violations in the simulator while keeping p95
         latency and cost below always-isolate; the real runs test whether the
         violation advantage survives at lower scale and at what latency cost,
         with segregation carrying the load at moderate cluster sizes and
         upgrades taking over under pressure.
-  \item H5: The adaptive risk weight traces a trade-off front between
-        violations and latency/cost as its target rate and bounds change; a
-        static weight does not adapt across regimes.
+  \item H5: In calm regimes the adaptive weight converges to its floor and
+        behaves like a low static weight; under capacity pressure it rises
+        toward its cap, and no single static weight exhibits both
+        behaviours.
 \end{itemize}
 
 \subsection{Experiments}
@@ -528,8 +591,18 @@ robustness of ranking to parameter error\\
 The simulator results use sandbox parameters calibrated on the VM, while the
 real E1/E2 measurements come from a small six-tenant, two-worker deployment
 with two seeds. The real results are evidence of the mechanism rather than a
-production-scale measurement, and the simulation still omits implementation
-effects that appear in Docker, Python execution and Kata VM boot. The threat
+production-scale measurement; the bootstrap intervals of
+Section~\ref{sec:results} quantify how much the two-seed comparison can
+support. The simulation still omits implementation
+effects that appear in Docker, Python execution and Kata VM boot. Absolute
+simulator counts also shift by a few percent across C++ standard library
+implementations (the arrival-process distributions are not pinned by the
+standard), so all within-paper comparisons use runs from the same build; the
+committed CSVs were produced in the Docker environment and the E6 and
+trajectory diagnostics on the same source elsewhere. The tier thresholds
+$\theta_1,\theta_2$ are fixed rather than calibrated, and the E6 diagnostic
+shows results can be sensitive to the placement rule that accompanies a tier
+policy. The threat
 model excludes
 microarchitectural channels and network-level attacks, following Kumo
 \cite{kumo}; the violation metric is a policy-level proxy, not an
@@ -543,7 +616,13 @@ or tenant declarations, and score quality is outside our scope.
 We report two result sets. The first is the Kumo simulator with the sandbox
 parameters calibrated on the VM; the second is the real Docker/gVisor/Kata
 testbed. Calibration medians were 510.8/120.4 ms (container, cold/warm),
-786.4/196.6 ms (gVisor), and 6678.5/104.0 ms (Kata). The simulator runs E1--E5
+786.4/196.6 ms (gVisor), and 6678.5/104.0 ms (Kata). The Kata warm median is
+slightly below the container warm median because a warm invocation in this
+testbed reuses an already-created sandbox and then runs the same Python
+function image; at that point the measurement is dominated by the function
+image and the spawner's request path rather than by the isolation boundary, so
+the two warm medians should be read as testbed constants, not as a claim that
+microVM warm starts are intrinsically faster. The simulator runs E1--E5
 with 20 tenants, two functions per tenant, 16 workers, five seeds, 5,000 benign
 invocations, one attack per benign invocation, and a 300 ms SLO. The real E1/E2
 runs use six tenants, two functions per tenant, two logical workers, and 60
@@ -577,9 +656,15 @@ With calibrated timings, the simulator makes the cold-start penalty explicit.
 Risk-aware records 4.6 violations per 1,000 invocations against 15,482.1 for
 Helper, while its p95 latency (565.9 ms) and cost (0.683) remain below
 Always-isolate (6688.8 ms, 1.423). Always-isolate is the only zero-violation
-policy, but its 6.68 s Kata cold start drives a 26.8\% SLO miss rate. Static
-tiers and segregation reduce violations relative to Helper but do not remove
-them under the weakest-link rule.
+policy, but its 6.68 s Kata cold start drives a 26.8\% SLO miss rate. The
+one policy that \emph{increases} violations relative to Helper is Static tiers
+(20,625.2 vs 15,482.1): upgrading each function to its own tier does not
+protect it---by Proposition~\ref{prop:floor}, the upgraded function is still
+violated by every weaker co-tenant---while the tier-matched placement spreads
+high-tier tenants across more hosts than Helper's per-function consolidation,
+widening the co-location surface. Section~\ref{sec:mechanism} quantifies this
+with a per-pair-type diagnostic. Segregation reduces violations relative to
+Helper but does not remove them.
 
 \begin{table}[t]
 \centering
@@ -605,12 +690,24 @@ Risk-aware & 264.3 & 7925.7 & 57.9\% & 2.975\\
 The real E1 results confirm the direction but not the magnitude of the
 simulator. Risk-aware has the lowest non-zero violation rate (264.3 per 1,000
 invocations), a 75.3\% reduction relative to Helper (1071.4), and remains well
-below OpenWhisk (1642.9) and Segregation (950.0). However, its measured p95
+below OpenWhisk (1642.9) and Segregation (950.0). The runs are small, so we
+added uncertainty on the per-invocation exposure indicator: pooling the two
+seeds (234 recorded invocations per policy), 57 invocations were exposed under
+Risk-aware versus 204 under Helper, i.e.\ 243.6 versus 871.8 exposed
+invocations per 1,000, with disjoint 95\% bootstrap confidence intervals of
+$[192.3, 299.1]$ and $[829.1, 914.5]$ (10{,}000 resamples,
+\texttt{bench/bootstrap\_ci.py}); the exposure-based reduction is 72.0\%. The
+direction of the real comparison is therefore robust even at this scale, while
+the magnitudes remain anecdotal. Risk-aware's measured p95
 latency (7925.7 ms) is close to Always-isolate (7971.0 ms), and its cost (2.975)
 is 3.3x lower than Always-isolate (9.878) but 6.3x higher than Helper (0.474),
 because the risk-aware policy frequently selects gVisor or Kata.
 Double-Dip is cheaper but leaves 892.9 violations per 1,000 invocations.
-Always-isolate is the only zero-violation policy, at the highest cost.
+Always-isolate is the only zero-violation policy, at the highest cost. Unlike
+the simulator, Static tiers is better than Helper here (807.1 vs 1,071.4): with
+two workers every tenant already co-locates with every other, so there is no
+room for the cross-tier widening seen at 16 workers and the same-tier
+elimination of Proposition~\ref{prop:floor} dominates.
 
 \subsection{Attacker Intensity (E2)}
 \begin{table}[t]
@@ -674,7 +771,9 @@ Risk-aware & 551.7 & 4.6 & 0.0 & 0.0\\
 
 E3 shows the capacity effect directly. At eight workers, Risk-aware records
 551.7 violations per 1,000 invocations against 36,505.1 for Helper; at 32 and
-64 workers it reaches zero. Segregation falls to 29.5 at 32 workers and 0.5 at
+64 workers it reaches zero. Static tiers is worse than Helper at every cluster
+size, so the tiering excess of E1 is not an artefact of one operating point.
+Segregation falls to 29.5 at 32 workers and 0.5 at
 64, while Double-Dip reaches zero only when capacity is abundant. Under
 pressure, Risk-aware remains substantially better than the container-only
 policies.
@@ -683,26 +782,107 @@ The static weight sweep (E4) at 16 workers gives 5.3 violations per 1,000 at
 $w_R=50$, 28.6 at 100, 15.0 at 500, 12.7 at 1000, and 12.7 at 5000; p95 stays
 between 566 and 700 ms and cost between 0.677 and 0.691. The relationship is
 not monotonic because a higher risk weight also changes which sandbox levels
-and hosts are chosen. The adaptive E1 run (4.6) outperforms all static points
-in this calibrated run, which supports the use of online adaptation.
+and hosts are chosen. We note honestly what the E1 comparison against these
+static points is worth: the adaptive controller reaches the floor of 50 within
+about 600 decisions and spends 84--96\% of the E1 run there, so the E1 result
+(4.6) is effectively a floor-weight run and its margin over the static
+$w_R=50$ point (5.3) is an early transient, not evidence that adaptation helps
+in calm regimes. What adaptation buys is regime coverage, as
+Fig.~\ref{fig:trajectory} shows: under the eight-worker pressure point the
+weight oscillates between the floor and the 10{,}000 cap for 2--18 excursions
+per seed, something no static weight can do.
 
 E5 scales the gVisor and Kata cold starts and per-invocation overheads by
 0.5--2$\times$. Risk-aware violations remain between 0.0 and 1.6 per 1,000
 across all nine parameter points, and the policy ranking is stable. Full E3--E5
-tables and plots are in \texttt{summary\_e3.csv}, \texttt{summary\_e4.csv},
-\texttt{summary\_e5.csv}, \texttt{e5\_sensitivity.png} and
-\texttt{Benchmarks}.
+tables and plots are in \texttt{results/summary\_e3.csv},
+\texttt{results/summary\_e4.csv},
+\texttt{results/summary\_e5.csv}, \texttt{results/e5\_sensitivity.png} and
+\texttt{results/Benchmarks}.
+
+\subsection{Why Tiering Alone Increases Violations}
+\label{sec:mechanism}
+\begin{table}[t]
+\centering
+\caption{Diagnostic E6: mean violation events per seed by tenant-tier pair
+(Helper vs Static tiers, 16 workers, five seeds). Same-tier pairs vanish under
+tiering; cross-tier pairs grow. Scaling cold starts by 0.1$\times$ leaves the
+pattern unchanged.}
+\label{tab:e6}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Policy & (0,1) & (0,2) & (1,1) & (1,2) & (2,2) & Total\\
+\midrule
+Helper & 14692 & 93322 & 6687 & 107289 & 61363 & 283354\\
+Static tiers & 13368 & 150924 & \textbf{0} & 189645 & \textbf{0} & 353938\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+To isolate the Static-tiers excess we instrumented the simulator to count
+violating pairs by tenant-tier combination (config
+\texttt{e6\_tier\_diagnostic.cfg}, pair logs in \texttt{results/sim/}).
+Table~\ref{tab:e6} shows the result. Tier matching does exactly what
+Proposition~\ref{prop:floor} predicts: same-tier pairs---$(1,1)$ and
+$(2,2)$---drop to zero. But cross-tier pairs involving a tier-2 tenant grow by
+62--77\%, and pairs involving the attacker (a tier-2 tenant) grow by
+24--33\%, the attacker accounting for 84--85\% of all violation events in this
+workload. The
+mechanism is placement surface, not duration: repeating the experiment with all
+cold starts scaled by 0.1$\times$ changes Helper not at all and Static tiers by
+about 2\%. The least-loaded placement rule of the static-tier baseline spreads
+each tier-2 tenant's warm containers across many workers, while Helper keeps
+each function on one or two; under the weakest-link rule the upgraded tenant
+gains nothing from its own upgrade (every weaker co-tenant still violates
+against it), so the wider surface translates directly into more counted pairs.
+Tiering therefore only pays when it is paired with a placement rule that also
+manages \emph{where} upgraded tenants run, which is precisely what the scoring
+scheduler's segregation and neighbourhood-upgrade paths do.
+
+\subsection{Risk-Weight Dynamics}
+\begin{figure}[t]
+\centering
+\input{figures/trajectory}
+\caption{Adaptive risk weight after each decision (log scale). At 16 workers
+(calm) the controller decays from 1000 to its floor of 50 within about 600
+decisions and stays there. At 8 workers (capacity pressure) it oscillates
+between the floor and the 10{,}000 cap. Per-seed statistics are in the text;
+raw trajectories in \texttt{results/sim/*\_wr\_trajectory.csv}.}
+\label{fig:trajectory}
+\end{figure}
+
+Fig.~\ref{fig:trajectory} records the risk weight after every decision
+(logging hook in the scheduler, raw logs committed with the artifact). In the
+calm 16-worker regime the weight reaches its floor within 598 decisions in
+every seed and spends 84--96\% of the run there, with 0--5 brief excursions to
+the cap. At the eight-worker pressure point the controller reaches the floor
+later or not at all, spends only 39--78\% of decisions there, and makes 2--18
+excursions to the 10{,}000 cap per seed. This is the honest reading of H5:
+the adaptive weight is not superior to a well-chosen static weight inside one
+calm regime---there it degenerates to the floor---but no static weight can
+span both regimes, and the E3 corner is exactly where the risk-aware policy
+still records only 551.7 violations per 1,000 against 36,505.1 for Helper.
 
 \subsection{Discussion}
 The calibrated simulator and the real testbed rank the policies in the same
 broad order: Always-isolate is the only zero-violation policy, Risk-aware is
-the best non-zero policy, and Helper/OpenWhisk are the weakest. The absolute
-numbers differ sharply. The simulator underestimates real p95 latency and cost
+the best non-zero policy, and Helper/OpenWhisk are the weakest. Two negative
+results sharpen the picture. First, tiering alone makes things worse in
+simulation (Section~\ref{sec:mechanism}): the weakest-link rule charges every
+weaker co-tenant against an upgraded tenant, so upgrades without placement
+discipline widen exposure rather than reduce it. Second, the adaptive weight
+is not a win inside a calm regime; it degenerates to the floor there, and its
+value is spanning regimes (Fig.~\ref{fig:trajectory}). The absolute
+numbers differ sharply between simulator and testbed. The simulator
+underestimates real p95 latency and cost
 because Docker, container startup, Python execution and Kata's full VM boot add
 overheads that the model does not capture. In the real E1 data, Risk-aware
-reduces violations by 75.3\% relative to Helper, but its p95 latency is 6.6x
-higher and its cost is 6.3x higher. Closing that gap, for example by biasing
-the adaptive weight toward container reuse when the risk budget allows, is the
+reduces violations by 75.3\% relative to Helper (72.0\% on the per-invocation
+exposure indicator, with disjoint bootstrap intervals), but its p95 latency is
+6.6x higher and its cost is 6.3x higher. Closing that gap, for example by
+biasing the adaptive weight toward container reuse when the risk budget allows, is the
 main engineering next step. These results are also limited by the small real
 scenario (six tenants, two workers) and by two seeds for E1; they are evidence
 of the mechanism, not a production-scale measurement.
@@ -733,13 +913,115 @@ of the mechanism, not a production-scale measurement.
 \section{Conclusion}
 We have presented the design of risk-aware sandbox scheduling, a runnable Kumo
 implementation and a Docker/gVisor/Kata testbed. Calibrated simulator results
-show that the risk-aware scheduler reduces violations by up to more than two
-orders of magnitude relative to container-only placement while keeping p95
-latency and cost below always-isolate. Real E1/E2 measurements confirm the
+show that the risk-aware scheduler reduces violations by up to more than three
+orders of magnitude relative to container-only placement (about
+$3.4\times10^3$ in E1 and $4.3\times10^3$ at ten attacks per benign
+invocation in E2; about $66\times$ at the eight-worker corner) while keeping
+p95 latency and cost below always-isolate. The evaluation also produced two
+honest negative results: tiering without placement discipline increases
+counted violations under the weakest-link rule, and the adaptive risk weight
+degenerates to its floor in calm regimes rather than beating a well-chosen
+static weight. Real E1/E2 measurements confirm the
 direction: risk-aware placement reduces violations by 75.3\% relative to
-Helper, but at 6.6x the p95 latency and 6.3x the cost. Always-isolate remains
+Helper (72.0\% on the exposure indicator, with disjoint bootstrap intervals),
+but at 6.6x the p95 latency and 6.3x the cost. Always-isolate remains
 the only zero-violation policy and is the most expensive. The next step is to
 close the real latency/cost gap without giving up the violation advantage.
+
+\section*{Data Availability}
+The simulator extension, all scheduling policies, experiment configurations,
+calibration data, per-run summaries, raw invocation logs for the real runs,
+the E6 pair diagnostic, the risk-weight trajectories and the bootstrap
+uncertainty script are available at
+\url{https://github.com/jayeshpuri/risk-aware-sandbox-scheduling} under
+GPL-3.0. The E1--E5 summary tables are in \texttt{results/summary\_e*.csv},
+the calibrated timings in \texttt{results/calibration.json}, and the
+simulator-versus-real comparison in \texttt{results/Benchmarks}.
+
+\section*{Ethics Statement}
+This work studies defensive scheduling against a threat model taken from the
+published literature. All experiments run in a discrete-event simulator or on
+a private Docker/gVisor/Kata testbed owned by the author; no third-party
+cloud, tenant, or production system was attacked, probed, or fingerprinted.
+The co-location attack techniques referenced are already public, and the
+violation metric is a policy-level accounting rule, not an attack
+implementation. No human-subject data is involved.
+
+\appendix
+\section{Parameter Reference}
+\label{app:params}
+
+\begin{table}[h]
+\centering
+\caption{Sandbox levels: calibrated medians on the testbed VM.}
+\label{tab:app-levels}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+Level & Runtime & Cold (ms) & Warm (ms) & Ohd (ms) & Cost/ms\\
+\midrule
+shared & runc & 510.8 & 120.4 & 0 & 0.0010\\
+isolated & runsc & 786.4 & 196.6 & 3 & 0.0014\\
+dedicated & kata-runtime & 6678.5 & 104.0 & 1 & 0.0022\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Scheduler and controller parameters as implemented
+(\texttt{risk\_aware\_scheduler.hpp}).}
+\label{tab:app-params}
+\footnotesize
+\begin{tabular}{@{}l p{0.60\columnwidth}@{}}
+\toprule
+Parameter & Value\\
+\midrule
+Tier floor & $k \ge \mathrm{req}(r_i)$; candidates $k\in\{req,\dots,2\}$\\
+Score weights & $w_L=1$ (ms), $w_C=50$ (cost units), $w_S=1$ (ms)\\
+Initial $w_R$ & 1000\\
+Sticky hazard & 0.05 per idle foreign container\\
+Latency estimate & start $+$ service $+$ overhead $+ 2\cdot\#\text{active}
++ 40\cdot\text{cpu\_ratio}$\\
+Cost term & $\gamma_k\cdot(\text{start}+\text{service}+\text{overhead})$\\
+Tie-breaking & jitter $U(0,0.05)$; $-0.01$ for warm reuse\\
+EWMA & $\alpha=0.02$ over accepted-unsafe indicator\\
+Adaptation & $\times1.05$ if EWMA $>0.001$, cap 10{,}000;\\
+ & $\times0.995$ otherwise, floor 50\\
+Thresholds & $\theta_1=0.3$, $\theta_2=0.7$\\
+Idle timeout & 60 s; SLO 300 ms; service mean 20 ms (exp.)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Per-tenant declared risk scores (20 tenants, in tenant-id order):
+0.9, 0.1, 0.5, 0.2, 0.8, 0.3, 0.6, 0.1, 0.4, 0.7, 0.2, 0.9, 0.1, 0.5, 0.3,
+0.8, 0.2, 0.6, 0.1, 0.4; the attacker tenant scores 0.9 and unlisted
+functions default to 0.2. With $\theta_1=0.3$ and $\theta_2=0.7$ this gives
+seven tier-0, eight tier-1 and five tier-2 benign tenants plus a tier-2
+attacker.
+
+The scorer as implemented is
+\begin{align*}
+\mathrm{score}(w,k) ={}& w_R V + w_L \hat{L} + w_C \gamma_k D + w_S o_k\\
+ &+ U(0,0.05) - 0.01\,[\text{warm}],
+\end{align*}
+where $V$ is 1 for an active weakest-link conflict (plus 0.05 per idle foreign
+container when no active conflict exists), $\hat{L}$ is the latency estimate of
+Table~\ref{tab:app-params} and $D$ is the charged duration
+(start $+$ service $+$ overhead).
+
+\paragraph{Reproduction.}
+The simulator builds with any C++17 toolchain (\texttt{make} in
+\texttt{code/sandbox/kumo}); each experiment is one config file, e.g.\
+\texttt{./kumo\_experiment results/configs/e1.cfg}. The E6 pair diagnostic is
+produced by setting \texttt{KUMO\_PAIR\_LOG} to a path, the risk-weight
+trajectories by \texttt{KUMO\_WR\_LOG}, and the real-run bootstrap intervals by
+\texttt{python3 bench/bootstrap\_ci.py results}. Because the C++ standard does
+not pin the arrival-process distributions, absolute counts can shift a few
+percent across standard library implementations; compare runs from one build,
+as the paper does.
 
 % The bibliography is embedded so the project compiles without BibTeX.
 % refs.bib is still included for reference and external editing.
@@ -749,13 +1031,13 @@ close the real latency/cost gap without giving up the violation advantage.
 W.~Shao, N.~Nazari, B.~Omidi, S.~Rafatirad, K.~N. Khasawneh, H.~Homayoun, and
 C.~Fang, ``Bit of a close talker: A practical guide to serverless cloud
 co-location attacks,'' in \emph{Network and Distributed System Security
-Symposium (NDSS)}, 2026.
+Symposium (NDSS)}, 2026, doi: 10.14722/ndss.2026.241376.
 
 \bibitem{kumo}
 W.~Shao, K.~N. Khasawneh, S.~Rafatirad, H.~Homayoun, and C.~Fang, ``Kumo: A
 security-focused serverless cloud simulator,'' in \emph{IEEE International
 Symposium on Cluster, Cloud and Internet Computing (CCGrid)}, 2026,
-pp.~653--664.
+pp.~653--664, doi: 10.1109/CCGRID68966.2026.00076.
 
 \bibitem{gvisor}
 E.~G. Young, P.~Zhu, T.~Caraza-Harter, M.~M. Swift, and A.~C.
@@ -804,7 +1086,8 @@ attacks,'' in \emph{Network and Distributed System Security Symposium (NDSS)},
 C.~Fang, N.~Nazari, B.~Omidi, H.~Wang, A.~Puri, M.~Arora, S.~Rafatirad,
 H.~Homayoun, and K.~N. Khasawneh, ``HeteroScore: Evaluating and mitigating
 cloud security threats brought by heterogeneity,'' in \emph{Network and
-Distributed System Security Symposium (NDSS)}, 2023.
+Distributed System Security Symposium (NDSS)}, 2023, doi:
+10.14722/ndss.2023.24996.
 
 \bibitem{anjali2020}
 A.~Anjali, T.~Caraza-Harter, and M.~M. Swift, ``Blending containers and virtual
@@ -824,7 +1107,7 @@ pp.~1275--1302.
 Z.~N. Zhao, A.~Morrison, C.~W. Fletcher, and J.~Torrellas, ``Everywhere all at
 once: Co-location attacks on public cloud FaaS,'' in \emph{ACM International
 Conference on Architectural Support for Programming Languages and Operating
-Systems (ASPLOS)}, 2024, pp.~133--149.
+Systems (ASPLOS)}, 2024, pp.~133--149, doi: 10.1145/3617232.3624867.
 
 \end{thebibliography}
 

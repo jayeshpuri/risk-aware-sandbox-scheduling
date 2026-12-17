@@ -1,7 +1,9 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -654,6 +656,21 @@ public:
                 << m.cost_total() << ","
                 << cost_per_invocation << ","
                 << risk_wr_final << "\n";
+        }
+
+        // Optional diagnostics: per-tenant-pair violation counts
+        // (enabled by setting KUMO_PAIR_LOG=<path>). One row per pair:
+        // scheduler,seed,tenant_a,tenant_b,count. Pair keys are canonical
+        // (min,max), and tenant 1..N maps to risk_tenants[tenant-1].
+        if (const char* pair_log = std::getenv("KUMO_PAIR_LOG")) {
+            std::ofstream pl(pair_log, std::ios::app);
+            if (pl) {
+                for (const auto& kv : m.violations_by_pair()) {
+                    pl << cfg.scheduler_name << "," << cfg.seed << ","
+                       << kv.first.first << "," << kv.first.second << ","
+                       << kv.second << "\n";
+                }
+            }
         }
 
         // --- Optional JSONL summary (one line per run) ---

@@ -2,6 +2,8 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdlib>
+#include <fstream>
 #include <random>
 #include <vector>
 
@@ -69,7 +71,18 @@ public:
         , target_(p.target_viol_rate)
         , sticky_(p.sticky)
         , rng_(seed)
-    {}
+    {
+        // Optional diagnostics: set KUMO_WR_LOG=<path> to append the risk
+        // weight after every decision. One line per decision; a "# run"
+        // marker separates runs. Disabled (zero cost) when unset.
+        const char* log_path = std::getenv("KUMO_WR_LOG");
+        if (log_path && *log_path) {
+            wr_log_.open(log_path, std::ios::app);
+            if (wr_log_) {
+                wr_log_ << "# run seed=" << seed << "\n";
+            }
+        }
+    }
 
     std::string name() const override {
         return "riskaware";
@@ -190,6 +203,9 @@ public:
             } else {
                 wr_ = std::max(wr_ * 0.995, 50.0);
             }
+            if (wr_log_) {
+                wr_log_ << (++wr_log_idx_) << "," << wr_ << "\n";
+            }
         }
 
         return SchedulingDecision::ok(best_w,
@@ -218,6 +234,10 @@ private:
     double sticky_ = 0.05;
     double ewma_ = 0.0;
     std::mt19937_64 rng_;
+
+    // Diagnostics (enabled only via KUMO_WR_LOG).
+    std::ofstream wr_log_;
+    std::uint64_t wr_log_idx_ = 0;
 };
 
 } // namespace kumo
